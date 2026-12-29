@@ -1,0 +1,61 @@
+name: Ultron Lab
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/name
+        default: gabrielecirulli/2048
+      start:
+        description: start command
+        default: npx --yes serve -l 5173
+permissions:
+  contents: read
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          path: app
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install
+        working-directory: app
+        run: |
+          if [ -f package.json ]; then npm install 2>&1 | tee ../install.log; fi
+      - name: Run and record
+        env:
+          START: ${{ inputs.start }}
+        run: |
+          (cd app && bash -c "$START" > ../run.log 2>&1 &)
+          mkdir rec && cd rec
+          npm install playwright
+          npx playwright install --with-deps chromium
+          cat > record.mjs <<'EOF'
+          import { chromium } from "playwright";
+          const browser = await chromium.launch();
+          const context = await browser.newContext({ recordVideo: { dir: "../video" } });
+          const page = await context.newPage();
+          for (let i = 0; ; i++) {
+            try { await page.goto("http://localhost:5173"); break; }
+            catch (e) { if (i > 30) throw e; await page.waitForTimeout(2000); }
+          }
+          for (const key of Array(20).fill(["ArrowUp","ArrowRight","ArrowDown","ArrowLeft"]).flat()) {
+            await page.keyboard.press(key);
+            await page.waitForTimeout(300);
+          }
+          await context.close();
+          await browser.close();
+          EOF
+          node record.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ultron-result
+          path: |
+            video
+            *.log
