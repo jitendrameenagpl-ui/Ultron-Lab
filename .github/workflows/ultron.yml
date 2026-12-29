@@ -26,7 +26,9 @@ jobs:
       - name: Install
         working-directory: app
         run: |
-          if [ -f package.json ]; then npm install 2>&1 | tee ../install.log; fi
+          if [ -f package.json ]; then npm install 2>&1 | tee ../install.log
+          else echo "No package.json, install step not needed" > ../install.log; fi
+          cp README.md ../readme.md || true
       - name: Run and record
         env:
           START: ${{ inputs.start }}
@@ -37,13 +39,19 @@ jobs:
           npx playwright install --with-deps chromium
           cat > record.mjs <<'EOF'
           import { chromium } from "playwright";
+          import { readFileSync } from "node:fs";
+          const size = { width: 1280, height: 720 };
           const browser = await chromium.launch();
-          const context = await browser.newContext({ recordVideo: { dir: "../video" } });
+          const context = await browser.newContext({ viewport: size, recordVideo: { dir: "../video", size } });
           const page = await context.newPage();
+          const log = readFileSync("../install.log", "utf8").slice(-1500).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+          await page.setContent(`<body style="background:#111;color:#0f0;font-size:22px;padding:30px"><h2>Install log</h2><pre style="white-space:pre-wrap">${log}</pre>`);
+          await page.waitForTimeout(8000);
           for (let i = 0; ; i++) {
             try { await page.goto("http://localhost:5173"); break; }
             catch (e) { if (i > 30) throw e; await page.waitForTimeout(2000); }
           }
+          await page.evaluate(() => { document.body.style.zoom = "0.7"; });
           for (const key of Array(20).fill(["ArrowUp","ArrowRight","ArrowDown","ArrowLeft"]).flat()) {
             await page.keyboard.press(key);
             await page.waitForTimeout(300);
@@ -53,9 +61,57 @@ jobs:
           EOF
           node record.mjs
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
-          name: ultron-result
+          name: raw
           path: |
             video
-            *.log
+            install.log
+            readme.md
+  narrate:
+    needs: record
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: raw
+          path: out
+      - name: Script and voice
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          REPO: ${{ inputs.repo }}
+        run: |
+          cat > narrate.mjs <<'EOF'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const read = f => { try { return readFileSync(f, "utf8").slice(0, 6000); } catch { return ""; } };
+          async function gemini(model, body) {
+            for (let i = 1; ; i++) {
+              const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY },
+                body: JSON.stringify(body)
+              });
+              if (res.ok) return (await res.json()).candidates[0].content.parts[0];
+              if (i === 5 || ![429, 500, 503].includes(res.status)) throw new Error(`${res.status} ${await res.text()}`);
+              await new Promise(r => setTimeout(r, i * 20000));
+            }
+          }
+          const prompt = `Write a 90 word Hinglish voiceover (Roman script) for a video that first shows the install log, then the app running, of GitHub repo ${process.env.REPO}. Use only facts below. Output only the spoken words.\nREADME:\n${read("out/readme.md")}\nINSTALL LOG:\n${read("out/install.log")}`;
+          const script = (await gemini("gemini-3.5-flash-lite", { contents: [{ parts: [{ text: prompt }] }] })).text;
+          writeFileSync("script.txt", script);
+          const audio = await gemini("gemini-3.8-flash-tts", {
+            contents: [{ parts: [{ text: script }] }],
+            generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } } } }
+          });
+          writeFileSync("voice.pcm", Buffer.from(audio.inlineData.data, "base64"));
+          EOF
+          node narrate.mjs
+      - name: Join video and voice
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          ffmpeg -i out/video/*.webm -f s16le -ar 24000 -ac 1 -i voice.pcm -vf tpad=stop_mode=clone:stop_duration=60 -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest final.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ultron-final
+          path: |
+            final.mp4
+            script.txt
