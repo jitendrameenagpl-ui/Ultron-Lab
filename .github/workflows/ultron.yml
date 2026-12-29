@@ -112,13 +112,6 @@ jobs:
               catch (e) { if (i > 100) throw e; await page.waitForTimeout(3000); }
             }
           }
-          async function act(page, s) {
-            if (s.action === "none") return;
-            const el = page.locator(s.path);
-            if (s.action === "type") { await el.fill(s.text, { timeout: 3000 }); await el.press("Enter"); }
-            else await el.click({ timeout: 3000 });
-          }
-
           // Pass 1: Gemini Vision observes the real screen and plans safe demo actions
           const steps = [{ action: "wait", say: `Namaste! Aaj hum ${process.env.REPO.split("/")[1]} app ko screen par dekhkar step-by-step samjhenge.` }];
           const history = [];
