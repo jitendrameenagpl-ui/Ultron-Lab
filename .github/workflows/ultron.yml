@@ -51,7 +51,11 @@ jobs:
                 const parts = data.candidates?.[0]?.content?.parts || [];
                 return parts.find(p => p.text || p.inlineData) || {};
               }
-              if (i === 6 || ![429, 500, 503].includes(r.status)) throw new Error(`${r.status} ${await r.text()}`);
+              const errorText = await r.text();
+              if (r.status === 429 && /quota exceeded|daily.*limit|per.day/i.test(errorText)) {
+                throw new Error(`Gemini daily quota exhausted: ${errorText}`);
+              }
+              if (i === 6 || ![429, 500, 503].includes(r.status)) throw new Error(`${r.status} ${errorText}`);
               await new Promise(f => setTimeout(f, i * 20000));
             }
           }
